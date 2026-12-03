@@ -253,12 +253,35 @@ struct SessionState {
     key_sender: mpsc::Sender<Zeroizing<[u8; 32]>>,
 }
 
+fn pqc_approval_tls(identity: Identity) -> Result<tls::rustls::ServerConfig> {
+    use tls::rustls;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    // The approval key must never travel over an X25519-only fallback.
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let certificates = identity
+        .certificate_chain()
+        .as_ref()
+        .iter()
+        .map(|certificate| certificate.der().to_vec().into())
+        .collect();
+    // create_identity supplies a PKCS#8 key, as in the default listener.
+    let private_key =
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.private_key().secret_der().to_vec());
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(certificates, private_key.into())?;
+    config.alpn_protocols = vec![tls::WEBTRANSPORT_ALPN.to_vec()];
+    Ok(config)
+}
+
 /// Run one temporary, certificate-pinned WebTransport listener and receive one verified key.
 pub async fn receive_key(
     config: &ValidatedConfig,
     name: &str,
     revision: u32,
     operation: Operation,
+    pqc: bool,
     mut cancellation: watch::Receiver<bool>,
 ) -> Result<Zeroizing<[u8; 32]>> {
     if *cancellation.borrow() {
@@ -279,9 +302,13 @@ pub async fn receive_key(
         operation,
     });
     let (identity, certificate_pin) = create_identity(config)?;
-    let server_config = ServerConfig::builder()
-        .with_bind_address(config.listen_addr)
-        .with_identity(identity)
+    let builder = ServerConfig::builder().with_bind_address(config.listen_addr);
+    let builder = if pqc {
+        builder.with_custom_tls(pqc_approval_tls(identity)?)
+    } else {
+        builder.with_identity(identity)
+    };
+    let server_config = builder
         .keep_alive_interval(Some(Duration::from_secs(3)))
         .build();
     let endpoint = Endpoint::server(server_config)?;
@@ -309,6 +336,9 @@ pub async fn receive_key(
         Rendered::KittyProtocol(_) => eprintln!(
             "Kitty QR was selected but stderr is not a recognized Kitty graphics terminal; use the URL above."
         ),
+    }
+    if pqc {
+        eprintln!("Approval requires X25519MLKEM768. Classical-only clients cannot connect.");
     }
     eprintln!("Waiting for approval. Press Ctrl-C to cancel.");
 

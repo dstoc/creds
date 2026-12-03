@@ -15,6 +15,17 @@ The optional `qr_mode` configuration setting selects `braille`, `sextant`, `half
 
 The CLI stores each secret as local ciphertext. The same passkey, name, and revision derive the same key, so you can decrypt a stored revision again after a new approval. Your browser sends that key to the CLI over a direct, encrypted connection pinned to the certificate in the request. The CLI verifies the passkey assertion before it accepts the key and completes the operation. Remembering a machine can skip its destination prompt; every request still needs your approval.
 
+### Test hybrid post-quantum key exchange
+
+To test hybrid post-quantum key exchange for the approval connection, add `--pqc` to either command:
+
+```sh
+creds encrypt --pqc test-secret ./test.txt
+creds decrypt --pqc test-secret -
+```
+
+With this flag, the CLI requires the TLS 1.3 group `X25519MLKEM768` on the browser-to-CLI WebTransport connection. If the browser cannot negotiate it, the handshake fails rather than falling back. The default connection is unchanged. This flag does not change the certificate pin, passkey signature, AES encryption, or stored files. Use a disposable secret when testing.
+
 ## Why this design
 
 - **A copy of the stored files is not enough.** The ciphertext does not contain its decryption key; the passkey must approve access.

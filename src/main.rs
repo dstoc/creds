@@ -68,9 +68,9 @@ async fn run() -> Result<(), CliError> {
                 CliError::with_source("Cannot write secret names to stdout", error)
             })?;
         }
-        cli::Commands::Encrypt { name, input } => {
+        cli::Commands::Encrypt { name, input, pqc } => {
             let path = config_path(explicit_config_path.as_deref())?;
-            encrypt(&path, &name, &input).await?;
+            encrypt(&path, &name, &input, pqc).await?;
         }
         cli::Commands::Rm { name } => {
             validate_name(&name)
@@ -82,9 +82,9 @@ async fn run() -> Result<(), CliError> {
                 .map_err(|error| secret_store_error(&name, &storage_dir, "remove", error))?;
             eprintln!("Removed {name:?}.");
         }
-        cli::Commands::Decrypt { name, output } => {
+        cli::Commands::Decrypt { name, output, pqc } => {
             let path = config_path(explicit_config_path.as_deref())?;
-            decrypt(&path, &name, &output).await?;
+            decrypt(&path, &name, &output, pqc).await?;
         }
     }
     Ok(())
@@ -149,7 +149,12 @@ fn config_path(explicit: Option<&Path>) -> Result<PathBuf, CliError> {
     }
 }
 
-async fn encrypt(config_path: &Path, name: &str, input_path: &Path) -> Result<(), CliError> {
+async fn encrypt(
+    config_path: &Path,
+    name: &str,
+    input_path: &Path,
+    pqc: bool,
+) -> Result<(), CliError> {
     validate_name(name).map_err(|error| CliError::with_source("Invalid secret name", error))?;
     let plaintext = if input_path == Path::new("-") {
         storage::read_plaintext(io::stdin().lock()).map_err(|error| match error {
@@ -184,6 +189,7 @@ async fn encrypt(config_path: &Path, name: &str, input_path: &Path) -> Result<()
         name,
         revision,
         Operation::Encrypt,
+        pqc,
         cancellation.clone(),
     )
     .await
@@ -201,7 +207,12 @@ async fn encrypt(config_path: &Path, name: &str, input_path: &Path) -> Result<()
     Ok(())
 }
 
-async fn decrypt(config_path: &Path, name: &str, output_path: &Path) -> Result<(), CliError> {
+async fn decrypt(
+    config_path: &Path,
+    name: &str,
+    output_path: &Path,
+    pqc: bool,
+) -> Result<(), CliError> {
     validate_name(name).map_err(|error| CliError::with_source("Invalid secret name", error))?;
     let validated = config::load(config_path).map_err(|error| config_error(config_path, error))?;
     let snapshot = SecretSnapshot::read(&validated.storage_dir, name)
@@ -226,6 +237,7 @@ async fn decrypt(config_path: &Path, name: &str, output_path: &Path) -> Result<(
         name,
         revision,
         Operation::Decrypt,
+        pqc,
         cancellation.clone(),
     )
     .await

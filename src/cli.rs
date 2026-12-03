@@ -53,6 +53,9 @@ pub(crate) enum Commands {
         after_help = "Examples:\n  creds encrypt deploy-token ./token.txt\n  printf '%s' \"$TOKEN\" | creds encrypt deploy-token -\n  creds --config ./creds.toml encrypt deploy-token -"
     )]
     Encrypt {
+        /// Require hybrid X25519MLKEM768 on the browser approval connection.
+        #[arg(long)]
+        pqc: bool,
         /// Case-sensitive name for the secret.
         #[arg(value_name = "NAME")]
         name: String,
@@ -67,6 +70,9 @@ pub(crate) enum Commands {
         after_help = "Examples:\n  creds decrypt deploy-token ./token.txt\n  creds decrypt deploy-token -\n  creds --config ./creds.toml decrypt deploy-token -"
     )]
     Decrypt {
+        /// Require hybrid X25519MLKEM768 on the browser approval connection.
+        #[arg(long)]
+        pqc: bool,
         /// Case-sensitive name for the secret.
         #[arg(value_name = "NAME")]
         name: String,
@@ -118,16 +124,33 @@ mod tests {
         let cli = Cli::try_parse_from(["creds", "encrypt", "Token", "-"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Encrypt { name, input }
+            Commands::Encrypt { name, input, pqc: false }
                 if name == "Token" && input == Path::new("-")
         ));
 
         let cli = Cli::try_parse_from(["creds", "decrypt", "Token", "output.txt"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Decrypt { name, output }
+            Commands::Decrypt { name, output, pqc: false }
                 if name == "Token" && output == Path::new("output.txt")
         ));
+    }
+
+    #[test]
+    fn pqc_is_opt_in_and_only_available_for_approval_commands() {
+        assert!(matches!(
+            Cli::try_parse_from(["creds", "encrypt", "--pqc", "Token", "-"])
+                .unwrap()
+                .command,
+            Commands::Encrypt { pqc: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["creds", "decrypt", "Token", "-", "--pqc"])
+                .unwrap()
+                .command,
+            Commands::Decrypt { pqc: true, .. }
+        ));
+        assert!(Cli::try_parse_from(["creds", "check", "--pqc"]).is_err());
     }
 
     #[test]
