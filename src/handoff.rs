@@ -32,6 +32,7 @@ const MAX_FRAME_BYTES: usize = 16 * 1024;
 const MAX_PENDING_CONNECTIONS: usize = 4;
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+const APPROVAL_CLOSE_GRACE: Duration = Duration::from_millis(500);
 const WEBAUTHN_CHALLENGE_BYTES: usize = 32;
 
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -375,12 +376,21 @@ pub async fn receive_key(
                 return Err(cancelled());
             }
             key = key_receiver.recv() => {
+                if *cancellation.borrow() {
+                    endpoint.close(VarInt::from_u32(0), b"operation cancelled");
+                    operation_window.cancel();
+                    return Err(cancelled());
+                }
+                let key = key.ok_or_else(|| io::Error::other("handoff listener stopped before approval"))?;
                 endpoint.close(VarInt::from_u32(0), b"approved");
+                // Keep the transport alive long enough to send the close packet.
+                // A slow peer must not hold up a completed approval indefinitely.
+                let _ = tokio::time::timeout(APPROVAL_CLOSE_GRACE, endpoint.wait_idle()).await;
                 if *cancellation.borrow() {
                     operation_window.cancel();
                     return Err(cancelled());
                 }
-                return key.ok_or_else(|| io::Error::other("handoff listener stopped before approval").into());
+                return Ok(key);
             }
             incoming = endpoint.accept() => {
                 match try_pending_connection(&pending_connections) {

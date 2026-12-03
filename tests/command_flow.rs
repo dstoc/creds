@@ -24,6 +24,7 @@ use wtransport::{
     ClientConfig, Endpoint,
     config::{DnsLookupFuture, DnsResolver},
     endpoint::ConnectOptions,
+    error::ConnectionError,
     tls::Sha256Digest,
 };
 
@@ -585,17 +586,25 @@ impl ApprovalSession {
 
     async fn send_message(mut self, message: &[u8]) -> Result<(), Box<dyn Error>> {
         write_frame(&mut self.send, message).await?;
-        self.send.finish().await?;
-        tokio::time::timeout(Duration::from_secs(5), self.connection.closed()).await?;
-        Ok(())
+        self.await_peer_close().await
     }
 
     async fn send_duplicate_message(mut self, message: &[u8]) -> Result<(), Box<dyn Error>> {
         write_frame(&mut self.send, message).await?;
         write_frame(&mut self.send, message).await?;
-        self.send.finish().await?;
-        tokio::time::timeout(Duration::from_secs(5), self.connection.closed()).await?;
-        Ok(())
+        self.await_peer_close().await
+    }
+
+    async fn await_peer_close(mut self) -> Result<(), Box<dyn Error>> {
+        // Send FIN without waiting for a separate stream ACK. Once the server
+        // reads FIN, its application close can arrive before that ACK.
+        tokio::io::AsyncWriteExt::shutdown(&mut self.send).await?;
+        match tokio::time::timeout(Duration::from_secs(5), self.connection.closed()).await? {
+            // The WebTransport driver can close the local connection when the
+            // peer closes its session. The tests check the actual CLI outcome.
+            ConnectionError::ApplicationClosed(_) | ConnectionError::LocallyClosed => Ok(()),
+            error => Err(error.into()),
+        }
     }
 
     async fn send_key(self, key: [u8; 32], signer: &SigningKey) -> Result<(), Box<dyn Error>> {
