@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/dstoc/creds/compare/v0.5.0...v0.6.0) (2026-12-03)
+
+
+### Features
+
+* **transport:** require hybrid key exchange with --pqc ([#34](https://github.com/dstoc/creds/issues/34)) ([2848d43](https://github.com/dstoc/creds/commit/2848d439897cde3261acd91a800034925ea7754f))
+
+
+### Bug Fixes
+
+* **transport:** drain the approval connection before exit ([#35](https://github.com/dstoc/creds/issues/35)) ([21ba623](https://github.com/dstoc/creds/commit/21ba623108e19bdebc02f8c14521f7ee8473e988))
+
 ## [0.5.0](https://github.com/dstoc/creds/compare/v0.4.1...v0.5.0) (2026-10-29)
 
 
