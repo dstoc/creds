@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::{Child, Command, Output, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -25,7 +28,7 @@ use wtransport::{
     config::{DnsLookupFuture, DnsResolver},
     endpoint::ConnectOptions,
     error::ConnectionError,
-    tls::Sha256Digest,
+    tls::{self, Sha256Digest},
 };
 
 const APP_ORIGIN: &str = "https://keys.example";
@@ -291,6 +294,17 @@ impl RunningCommand {
         path: &Path,
         stdin: Option<&[u8]>,
     ) -> Result<Self, Box<dyn Error>> {
+        Self::start_with_pqc(config, operation, name, path, stdin, false)
+    }
+
+    fn start_with_pqc(
+        config: &TestConfig,
+        operation: &str,
+        name: &str,
+        path: &Path,
+        stdin: Option<&[u8]>,
+        pqc: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_creds"));
         command
             .arg("--config")
@@ -306,6 +320,9 @@ impl RunningCommand {
                 Stdio::null()
             });
 
+        if pqc {
+            command.arg("--pqc");
+        }
         let mut child = command.spawn()?;
         if let Some(bytes) = stdin {
             child
@@ -614,6 +631,13 @@ impl ApprovalSession {
 }
 
 async fn connect_approval(url: &Url) -> Result<ApprovalSession, Box<dyn Error>> {
+    connect_approval_with_pqc(url, false).await
+}
+
+async fn connect_approval_with_pqc(
+    url: &Url,
+    pqc: bool,
+) -> Result<ApprovalSession, Box<dyn Error>> {
     let parameters = form_urlencoded::parse(url.fragment().unwrap_or_default().as_bytes())
         .into_owned()
         .collect::<std::collections::HashMap<_, _>>();
@@ -633,10 +657,24 @@ async fn connect_approval(url: &Url) -> Result<ApprovalSession, Box<dyn Error>> 
     let pin: [u8; 32] = pin_bytes.try_into().map_err(|_| "invalid pin length")?;
     let endpoint_host = format!("{host}.{MACHINE_DNS_SUFFIX}");
 
-    let mut client_config = ClientConfig::builder()
-        .with_bind_default()
-        .with_server_certificate_hashes([Sha256Digest::new(pin)])
-        .build();
+    let builder = ClientConfig::builder().with_bind_default();
+    let pin = Sha256Digest::new(pin);
+    let mut client_config = if pqc {
+        use tls::rustls;
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(tls::client::ServerHashVerification::new([
+                pin,
+            ])))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![tls::WEBTRANSPORT_ALPN.to_vec()];
+        builder.with_custom_tls(config).build()
+    } else {
+        builder.with_server_certificate_hashes([pin]).build()
+    };
     client_config.set_dns_resolver(LoopbackResolver);
     let endpoint = Endpoint::client(client_config)?;
     let options = ConnectOptions::builder(format!("https://{endpoint_host}:{port}/key"))
@@ -719,6 +757,61 @@ fn assert_silent_encryption(output: &Output, expected_revision: u64) {
     );
     assert!(!stderr.contains("30 seconds"), "{stderr}");
     assert!(!stderr.contains("two minutes"), "{stderr}");
+}
+
+#[tokio::test]
+async fn pqc_handoff_requires_a_hybrid_client_and_keeps_the_envelope_format()
+-> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let config = TestConfig::new(&directory)?;
+    let signer = fixture_signing_key();
+    let payload = b"disposable post-quantum transport test";
+    let key = [0x4d; 32];
+    let encrypt = RunningCommand::start_with_pqc(
+        &config,
+        "encrypt",
+        "pqc-check",
+        Path::new("-"),
+        Some(payload),
+        true,
+    )?;
+
+    // wtransport's default client uses ring, which only offers classical groups.
+    let Err(rejection) = connect_approval(encrypt.approve_url()).await else {
+        panic!("the PQC-only listener accepted a classical client");
+    };
+    assert!(
+        !rejection.is::<tokio::time::error::Elapsed>(),
+        "{rejection}"
+    );
+    assert!(!config.storage.join("pqc-check.json").exists());
+
+    let approval = connect_approval_with_pqc(encrypt.approve_url(), true).await?;
+    approval.assert_request("pqc-check", 1, "encrypt");
+    approval.send_key(key, &signer).await?;
+    let encrypted = encrypt.finish()?;
+    assert_silent_encryption(&encrypted, 1);
+    assert!(String::from_utf8_lossy(&encrypted.stderr).contains("requires X25519MLKEM768"));
+
+    let decrypt = RunningCommand::start_with_pqc(
+        &config,
+        "decrypt",
+        "pqc-check",
+        Path::new("-"),
+        None,
+        true,
+    )?;
+    let approval = connect_approval_with_pqc(decrypt.approve_url(), true).await?;
+    approval.assert_request("pqc-check", 1, "decrypt");
+    approval.send_key(key, &signer).await?;
+    let output = decrypt.finish()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, payload);
+    Ok(())
 }
 
 #[tokio::test]
